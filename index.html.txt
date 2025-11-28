@@ -1,0 +1,1125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>航迹规划系统 - 卫星图版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    <!-- 地图库 -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <!-- 航线箭头插件 -->
+    <script src="https://unpkg.com/leaflet-polylinedecorator@1.6.0/dist/leaflet.polylineDecorator.js"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#165DFF',
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .map-height {
+                height: 100vh;
+            }
+            .sidebar-height {
+                height: 100vh;
+            }
+            .btn-effect {
+                transition: all 0.2s;
+            }
+            .btn-effect:active {
+                transform: scale(0.96);
+            }
+            .control-panel {
+                backdrop-filter: blur(8px);
+            }
+            .btn-active {
+                @apply bg-primary/10 border border-primary/30;
+            }
+            .tooltip {
+                @apply invisible absolute z-50 py-1 px-2 bg-gray-900 text-white text-xs rounded whitespace-nowrap opacity-0 transition-opacity duration-300;
+            }
+            .has-tooltip:hover .tooltip {
+                @apply visible opacity-100;
+            }
+            .pulse-animation {
+                animation: pulse 2s infinite;
+            }
+            @keyframes pulse {
+                0% { transform: scale(1); opacity: 1; }
+                50% { transform: scale(1.2); opacity: 0.7; }
+                100% { transform: scale(1); opacity: 1; }
+            }
+            .waypoint-item-hover {
+                @apply hover:bg-red-50 hover:border-red-200 transition-colors duration-200;
+            }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 overflow-hidden">
+    <!-- 主内容区 -->
+    <main class="flex flex-col md:flex-row">
+        <!-- 地图区域 - 占据全屏，其他元素浮动在上面 -->
+        <section class="w-full md:w-3/4 relative z-0">
+            <div id="map" class="w-full map-height"></div>
+            
+            <!-- 顶部导航浮动面板 -->
+            <div class="absolute top-0 left-0 right-0 h-16 bg-white/90 control-panel shadow-sm z-10 flex items-center justify-between px-4 rounded-b-lg">
+                <div class="flex items-center">
+                    <i class="fa fa-paper-plane text-primary text-2xl mr-3"></i>
+                    <h1 class="text-xl font-bold text-primary">航迹规划系统</h1>
+                </div>
+            </div>
+            
+            <!-- 地图信息提示 -->
+            <div class="absolute top-20 left-4 bg-white rounded-lg shadow p-2 z-10 text-sm">
+                <i class="fa fa-globe mr-1 text-primary"></i>卫星地图视图
+            </div>
+            
+            <!-- 定位加载提示 -->
+            <div id="location-loading" class="absolute top-20 left-48 bg-primary/90 text-white px-3 py-1.5 rounded text-sm hidden z-10 flex items-center">
+                <i class="fa fa-spinner fa-spin mr-2"></i>
+                <span>正在获取位置...</span>
+            </div>
+            
+            <!-- 添加模式提示 -->
+            <div id="add-mode-indicator" class="absolute top-20 left-48 bg-primary/90 text-white px-3 py-1.5 rounded text-sm hidden z-10">
+                <i class="fa fa-info-circle mr-1"></i> 点击地图添加航点
+            </div>
+            
+            <!-- 删除模式提示 -->
+            <div id="delete-mode-indicator" class="absolute top-20 left-96 bg-red-600/90 text-white px-3 py-1.5 rounded text-sm hidden z-10">
+                <i class="fa fa-exclamation-triangle mr-1"></i> 点击航点或列表项删除
+            </div>
+        </section>
+        
+        <!-- 右侧面板 - 可折叠设计 -->
+        <section class="w-full md:w-1/4 bg-white shadow-md overflow-hidden flex flex-col sidebar-height z-10 transform transition-transform duration-300 md:translate-x-0" id="sidebar">
+            <!-- 面板标题与折叠按钮 -->
+            <div class="p-3 border-b flex justify-between items-center">
+                <h2 class="font-medium">航点列表</h2>
+                <div class="flex items-center space-x-2">
+                    <button id="save-route" class="bg-primary/10 text-primary px-2 py-1 rounded btn-effect text-sm">
+                        <i class="fa fa-save mr-1"></i>保存
+                    </button>
+                    <button id="export-route" class="bg-primary text-white px-2 py-1 rounded btn-effect text-sm">
+                        <i class="fa fa-download mr-1"></i>导出
+                    </button>
+                    <span class="text-sm text-gray-500">共 <span id="waypoint-count">0</span> 个</span>
+                    <button id="toggle-sidebar" class="md:hidden p-1 text-gray-400 hover:text-gray-600">
+                        <i class="fa fa-chevron-left"></i>
+                    </button>
+                </div>
+            </div>
+            
+            <!-- 地图控制与功能按钮工具栏 -->
+            <div class="p-3 border-b bg-gray-50">
+                <div class="flex justify-between items-center mb-2">
+                    <div class="text-sm font-medium text-gray-700">地图控制</div>
+                    <div class="flex space-x-1">
+                        <button id="zoom-in" class="w-8 h-8 flex items-center justify-center rounded bg-white shadow-sm hover:bg-gray-100 btn-effect text-gray-700">
+                            <i class="fa fa-plus"></i>
+                        </button>
+                        <button id="zoom-out" class="w-8 h-8 flex items-center justify-center rounded bg-white shadow-sm hover:bg-gray-100 btn-effect text-gray-700">
+                            <i class="fa fa-minus"></i>
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="grid grid-cols-4 gap-2 mb-2">
+                    <button id="add-waypoint" class="flex flex-col items-center justify-center py-2 px-1 bg-white rounded-md shadow-sm hover:bg-gray-100 btn-effect text-primary" title="添加航点">
+                        <i class="fa fa-map-marker text-lg"></i>
+                        <span class="text-xs mt-1">添加</span>
+                    </button>
+                    <button id="delete-waypoint-mode" class="flex flex-col items-center justify-center py-2 px-1 bg-white rounded-md shadow-sm hover:bg-gray-100 btn-effect text-red-500" title="删除航点模式">
+                        <i class="fa fa-trash text-lg"></i>
+                        <span class="text-xs mt-1">删除</span>
+                    </button>
+                    <button id="locate-me" class="flex flex-col items-center justify-center py-2 px-1 bg-white rounded-md shadow-sm hover:bg-gray-100 btn-effect text-blue-500" title="定位到我">
+                        <i class="fa fa-location-arrow text-lg"></i>
+                        <span class="text-xs mt-1">定位</span>
+                    </button>
+                    <button id="reset-view" class="flex flex-col items-center justify-center py-2 px-1 bg-white rounded-md shadow-sm hover:bg-gray-100 btn-effect text-gray-600" title="重置视图">
+                        <i class="fa fa-home text-lg"></i>
+                        <span class="text-xs mt-1">重置</span>
+                    </button>
+                </div>
+                
+                <div class="flex space-x-2">
+                    <button id="auto-plan" class="flex-1 py-2 flex items-center justify-center rounded-md bg-white shadow-sm hover:bg-gray-100 btn-effect text-green-500">
+                        <i class="fa fa-magic mr-1"></i> 自动规划
+                    </button>
+                    <button id="clear-all" class="flex-1 py-2 flex items-center justify-center rounded-md bg-white shadow-sm hover:bg-gray-100 btn-effect text-red-500">
+                        <i class="fa fa-trash mr-1"></i> 清除全部
+                    </button>
+                </div>
+            </div>
+            
+            <!-- 航点容器 -->
+            <div class="flex-1 overflow-y-auto p-3" id="waypoints-container">
+                <div class="text-center text-gray-500 py-8" id="empty-state">
+                    <i class="fa fa-map-o text-3xl mb-2 opacity-30"></i>
+                    <p>暂无航点</p>
+                </div>
+            </div>
+            
+            <!-- 航线信息 -->
+            <div class="p-3 border-t bg-gray-50">
+                <div class="grid grid-cols-2 gap-2 text-sm">
+                    <div class="bg-white p-2 rounded shadow-sm">
+                        <div class="text-gray-500 text-xs">总距离</div>
+                        <div class="font-medium" id="total-distance">0.00 km</div>
+                    </div>
+                    <div class="bg-white p-2 rounded shadow-sm">
+                        <div class="text-gray-500 text-xs">预计时间</div>
+                        <div class="font-medium" id="estimated-time">0 min</div>
+                    </div>
+                    <div class="bg-white p-2 rounded shadow-sm">
+                        <div class="text-gray-500 text-xs">平均高度</div>
+                        <div class="font-medium" id="avg-altitude">0 m</div>
+                    </div>
+                    <div class="bg-white p-2 rounded shadow-sm">
+                        <div class="text-gray-500 text-xs">最高点</div>
+                        <div class="font-medium" id="max-altitude">0 m</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+        
+        <!-- 移动端展开面板按钮 -->
+        <button id="expand-sidebar" class="md:hidden absolute bottom-4 right-4 bg-primary text-white w-12 h-12 rounded-full shadow-lg flex items-center justify-center z-20 hidden">
+            <i class="fa fa-chevron-right"></i>
+        </button>
+    </main>
+    
+    <!-- 航点编辑弹窗 -->
+    <div id="waypoint-modal" class="fixed inset-0 bg-black/50 z-50 hidden items-center justify-center">
+        <div class="bg-white rounded-lg w-full max-w-md mx-4 shadow-xl">
+            <div class="p-4 border-b flex justify-between">
+                <h3 class="font-medium" id="modal-title">编辑航点</h3>
+                <button id="close-modal" class="text-gray-400 hover:text-gray-600">
+                    <i class="fa fa-times"></i>
+                </button>
+            </div>
+            <div class="p-4 space-y-3">
+                <input type="hidden" id="waypoint-id">
+                <div>
+                    <label class="block text-sm font-medium mb-1">航点名称</label>
+                    <input type="text" id="waypoint-name" class="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-sm font-medium mb-1">纬度</label>
+                        <input type="text" id="waypoint-lat" class="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium mb-1">经度</label>
+                        <input type="text" id="waypoint-lng" class="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">高度 (米)</label>
+                    <input type="number" id="waypoint-alt" min="10" max="500" class="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50">
+                </div>
+            </div>
+            <div class="p-4 border-t flex justify-end space-x-2">
+                <button id="cancel-edit" class="px-4 py-2 border border-gray-300 rounded text-sm hover:bg-gray-50 btn-effect">
+                    取消
+                </button>
+                <button id="save-waypoint" class="px-4 py-2 bg-primary text-white rounded text-sm hover:bg-primary/90 btn-effect">
+                    保存
+                </button>
+            </div>
+        </div>
+    </div>
+    
+    <!-- 删除确认弹窗 -->
+    <div id="delete-confirm-modal" class="fixed inset-0 bg-black/50 z-50 hidden items-center justify-center">
+        <div class="bg-white rounded-lg w-full max-w-sm mx-4 shadow-xl">
+            <div class="p-4 border-b flex justify-between">
+                <h3 class="font-medium text-red-500">确认删除</h3>
+                <button id="close-delete-modal" class="text-gray-400 hover:text-gray-600">
+                    <i class="fa fa-times"></i>
+                </button>
+            </div>
+            <div class="p-4">
+                <p id="delete-message">确定要删除这个航点吗？</p>
+            </div>
+            <div class="p-4 border-t flex justify-end space-x-2">
+                <button id="cancel-delete" class="px-4 py-2 border border-gray-300 rounded text-sm hover:bg-gray-50 btn-effect">
+                    取消
+                </button>
+                <button id="confirm-delete" class="px-4 py-2 bg-red-500 text-white rounded text-sm hover:bg-red-600 btn-effect">
+                    确认删除
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 全局变量
+        let map;
+        let routeLine = null;
+        let waypoints = [];
+        let waypointMarkers = [];
+        let isAddingWaypoint = false;
+        let isDeletingWaypoint = false;
+        let editingWaypointId = null;
+        let deletingWaypointId = null;
+        let sidebarCollapsed = false;
+        let locationMarker = null; // 存储定位标记
+        
+        // 初始化地图（只加载卫星图）
+        function initMap() {
+            // 创建地图实例
+            map = L.map('map').setView([39.90882, 116.39748], 14);
+            
+            // 添加卫星图图层 (Esri卫星影像)
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+                attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community'
+            }).addTo(map);
+            
+            // 添加比例尺控件
+            L.control.scale({imperial: false}).addTo(map);
+            
+            // 地图点击添加航点
+            map.on('click', function(e) {
+                if (isAddingWaypoint) {
+                    addWaypoint({
+                        lat: e.latlng.lat,
+                        lng: e.latlng.lng,
+                        alt: 100
+                    });
+                    
+                    // 添加视觉反馈
+                    const tempMarker = L.marker([e.latlng.lat, e.latlng.lng], {
+                        icon: L.divIcon({
+                            html: '<div class="w-6 h-6 bg-primary/30 rounded-full animate-ping"></div>',
+                            className: '',
+                            iconSize: [24, 24],
+                            iconAnchor: [12, 12]
+                        })
+                    }).addTo(map);
+                    
+                    setTimeout(() => map.removeLayer(tempMarker), 600);
+                }
+            });
+        }
+
+        // 添加航点
+        function addWaypoint(data) {
+            const newWaypoint = {
+                id: Date.now().toString(),
+                name: `航点 ${waypoints.length + 1}`,
+                lat: data.lat,
+                lng: data.lng,
+                alt: data.alt
+            };
+            
+            waypoints.push(newWaypoint);
+            
+            // 创建地图标记
+            createWaypointMarker(newWaypoint);
+            
+            // 更新UI
+            updateWaypointsList();
+            updateRouteLine();
+            updateRouteInfo();
+            document.getElementById('empty-state').classList.add('hidden');
+        }
+        
+        // 创建航点标记
+        function createWaypointMarker(waypoint) {
+            const index = waypoints.findIndex(wp => wp.id === waypoint.id);
+            const markerIcon = L.divIcon({
+                html: `<div class="w-6 h-6 bg-primary rounded-full flex items-center justify-center text-white font-bold border-2 border-white shadow-md">
+                        ${index + 1}
+                      </div>`,
+                className: '',
+                iconSize: [24, 24],
+                iconAnchor: [12, 12]
+            });
+            
+            const marker = L.marker([waypoint.lat, waypoint.lng], { icon: markerIcon }).addTo(map);
+            marker.bindPopup(`<b>${waypoint.name}</b><br>高度: ${waypoint.alt}m`);
+            marker.waypointId = waypoint.id;
+            
+            // 添加点击事件（用于删除模式）
+            marker.on('click', function(e) {
+                if (isDeletingWaypoint) {
+                    e.originalEvent.stopPropagation();
+                    showDeleteConfirmation(waypoint.id);
+                }
+            });
+            
+            // 如果是删除模式，添加悬停效果
+            if (isDeletingWaypoint) {
+                marker.getElement().classList.add('cursor-pointer');
+                marker.on('mouseover', function() {
+                    this.getElement().classList.add('animate-pulse');
+                    this.getElement().style.zIndex = 1000;
+                });
+                marker.on('mouseout', function() {
+                    this.getElement().classList.remove('animate-pulse');
+                    this.getElement().style.zIndex = '';
+                });
+            }
+            
+            waypointMarkers.push({ id: waypoint.id, marker: marker });
+        }
+
+        // 更新航点列表
+        function updateWaypointsList() {
+            const container = document.getElementById('waypoints-container');
+            
+            // 清除现有航点项
+            Array.from(container.children).forEach(child => {
+                if (child.id !== 'empty-state') container.removeChild(child);
+            });
+            
+            // 添加所有航点
+            waypoints.forEach((waypoint, index) => {
+                const waypointEl = document.createElement('div');
+                waypointEl.className = `bg-white rounded-lg p-3 mb-2 shadow-sm border border-gray-100 transition-all cursor-move ${isDeletingWaypoint ? 'waypoint-item-hover' : 'hover:border-primary/30'}`;
+                waypointEl.draggable = !isDeletingWaypoint;
+                waypointEl.dataset.id = waypoint.id;
+                
+                // 删除模式下添加点击事件
+                if (isDeletingWaypoint) {
+                    waypointEl.classList.add('cursor-pointer');
+                    waypointEl.addEventListener('click', function() {
+                        showDeleteConfirmation(waypoint.id);
+                    });
+                }
+                
+                waypointEl.innerHTML = `
+                    <div class="flex justify-between items-start">
+                        <div class="flex items-center">
+                            ${isDeletingWaypoint ? '<i class="fa fa-trash text-red-500 mr-2"></i>' : '<i class="fa fa-bars text-gray-400 mr-2"></i>'}
+                            <span class="font-medium">${waypoint.name}</span>
+                            <span class="ml-2 bg-primary/10 text-primary text-xs px-1.5 py-0.5 rounded-full">${index + 1}</span>
+                        </div>
+                        <div class="flex space-x-1">
+                            <button class="edit-waypoint p-1 text-gray-400 hover:text-primary ${isDeletingWaypoint ? 'hidden' : ''}" data-id="${waypoint.id}">
+                                <i class="fa fa-pencil"></i>
+                            </button>
+                            <button class="delete-waypoint-btn p-1 text-gray-400 hover:text-red-500" data-id="${waypoint.id}">
+                                <i class="fa fa-trash"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="mt-2 text-xs text-gray-500 space-y-1">
+                        <div>📍 纬度: ${waypoint.lat.toFixed(6)}</div>
+                        <div>📍 经度: ${waypoint.lng.toFixed(6)}</div>
+                        <div>📏 高度: ${waypoint.alt}m</div>
+                    </div>
+                `;
+                
+                container.appendChild(waypointEl);
+            });
+            
+            // 更新计数
+            document.getElementById('waypoint-count').textContent = waypoints.length;
+            
+            // 添加事件监听
+            attachWaypointEvents();
+            if (!isDeletingWaypoint) {
+                initDragAndDrop();
+            }
+        }
+
+        // 航点事件绑定
+        function attachWaypointEvents() {
+            // 编辑航点
+            document.querySelectorAll('.edit-waypoint').forEach(btn => {
+                btn.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                    openEditModal(this.getAttribute('data-id'));
+                });
+            });
+            
+            // 删除航点按钮
+            document.querySelectorAll('.delete-waypoint-btn').forEach(btn => {
+                btn.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                    showDeleteConfirmation(this.getAttribute('data-id'));
+                });
+            });
+        }
+        
+        // 显示删除确认弹窗
+        function showDeleteConfirmation(waypointId) {
+            deletingWaypointId = waypointId;
+            const waypoint = waypoints.find(wp => wp.id === waypointId);
+            
+            document.getElementById('delete-message').textContent = `确定要删除"${waypoint.name}"航点吗？`;
+            document.getElementById('delete-confirm-modal').classList.remove('hidden');
+            document.getElementById('delete-confirm-modal').classList.add('flex');
+        }
+        
+        // 确认删除航点
+        function confirmDeleteWaypoint() {
+            if (deletingWaypointId) {
+                deleteWaypoint(deletingWaypointId);
+                
+                // 如果是删除模式且只剩一个航点，自动退出删除模式
+                if (isDeletingWaypoint && waypoints.length <= 1) {
+                    toggleDeleteWaypointMode(false);
+                }
+            }
+            
+            closeDeleteModal();
+        }
+        
+        // 关闭删除确认弹窗
+        function closeDeleteModal() {
+            document.getElementById('delete-confirm-modal').classList.add('hidden');
+            document.getElementById('delete-confirm-modal').classList.remove('flex');
+            deletingWaypointId = null;
+        }
+
+        // 拖放排序
+        function initDragAndDrop() {
+            const items = document.querySelectorAll('[draggable="true"]');
+            let draggedItem = null;
+            
+            items.forEach(item => {
+                item.addEventListener('dragstart', () => {
+                    draggedItem = item;
+                    setTimeout(() => item.classList.add('opacity-50', 'border-dashed', 'border-primary'), 0);
+                });
+                
+                item.addEventListener('dragend', () => {
+                    item.classList.remove('opacity-50', 'border-dashed', 'border-primary');
+                    draggedItem = null;
+                });
+                
+                item.addEventListener('dragover', e => e.preventDefault());
+                
+                item.addEventListener('drop', function(e) {
+                    e.preventDefault();
+                    if (draggedItem !== this) {
+                        const draggedId = draggedItem.dataset.id;
+                        const targetId = this.dataset.id;
+                        
+                        const draggedIndex = waypoints.findIndex(w => w.id === draggedId);
+                        const targetIndex = waypoints.findIndex(w => w.id === targetId);
+                        
+                        // 调整顺序
+                        const [removed] = waypoints.splice(draggedIndex, 1);
+                        waypoints.splice(targetIndex, 0, removed);
+                        
+                        // 更新UI
+                        updateWaypointsList();
+                        updateRouteLine();
+                        updateRouteInfo();
+                        updateMarkerNumbers();
+                    }
+                });
+            });
+        }
+        
+        // 切换删除航点模式
+        function toggleDeleteWaypointMode(forceState) {
+            isDeletingWaypoint = forceState !== undefined ? forceState : !isDeletingWaypoint;
+            const deleteBtn = document.getElementById('delete-waypoint-mode');
+            const deleteIndicator = document.getElementById('delete-mode-indicator');
+            const addIndicator = document.getElementById('add-mode-indicator');
+            
+            if (isDeletingWaypoint) {
+                // 进入删除模式
+                deleteBtn.classList.add('bg-red-100');
+                deleteIndicator.classList.remove('hidden');
+                addIndicator.classList.add('hidden');
+                isAddingWaypoint = false;
+                document.getElementById('add-waypoint').classList.remove('bg-primary/10');
+                document.getElementById('map').style.cursor = 'pointer';
+                
+                // 更新标记样式
+                waypointMarkers.forEach(item => {
+                    item.marker.getElement().classList.add('cursor-pointer');
+                    item.marker.on('mouseover', function() {
+                        this.getElement().classList.add('animate-pulse');
+                        this.getElement().style.zIndex = 1000;
+                    });
+                    item.marker.on('mouseout', function() {
+                        this.getElement().classList.remove('animate-pulse');
+                        this.getElement().style.zIndex = '';
+                    });
+                });
+                
+            } else {
+                // 退出删除模式
+                deleteBtn.classList.remove('bg-red-100');
+                deleteIndicator.classList.add('hidden');
+                document.getElementById('map').style.cursor = '';
+                
+                // 恢复标记样式
+                waypointMarkers.forEach(item => {
+                    item.marker.getElement().classList.remove('cursor-pointer');
+                    item.marker.off('mouseover');
+                    item.marker.off('mouseout');
+                });
+            }
+            
+            // 更新航点列表UI
+            updateWaypointsList();
+        }
+
+        // 更新标记编号
+        function updateMarkerNumbers() {
+            // 先移除所有标记
+            waypointMarkers.forEach(item => {
+                if (map.hasLayer(item.marker)) {
+                    map.removeLayer(item.marker);
+                }
+            });
+            
+            // 重新创建所有标记，确保编号正确
+            waypointMarkers = [];
+            waypoints.forEach(waypoint => {
+                createWaypointMarker(waypoint);
+            });
+        }
+
+        // 更新航线
+        function updateRouteLine() {
+            // 移除现有航线
+            if (routeLine) {
+                map.removeLayer(routeLine);
+                if (routeLine.arrows) map.removeLayer(routeLine.arrows);
+            }
+            
+            // 绘制新航线
+            if (waypoints.length > 1) {
+                const points = waypoints.map(wp => [wp.lat, wp.lng]);
+                
+                routeLine = L.polyline(points, {
+                    color: '#165DFF',
+                    weight: 4,
+                    opacity: 0.8
+                }).addTo(map);
+                
+                // 添加方向箭头
+                routeLine.arrows = L.polylineDecorator(routeLine, {
+                    patterns: [{
+                        offset: '5%', 
+                        repeat: '15%', 
+                        symbol: L.Symbol.arrowHead({
+                            pixelSize: 10,
+                            polygon: true,
+                            pathOptions: { fillOpacity: 1, weight: 0, color: '#165DFF' }
+                        })
+                    }]
+                }).addTo(map);
+                
+                // 调整视图
+                map.fitBounds(routeLine.getBounds(), { padding: [50, 50] });
+            }
+        }
+
+        // 更新航线信息
+        function updateRouteInfo() {
+            if (waypoints.length < 1) {
+                document.getElementById('total-distance').textContent = '0.00 km';
+                document.getElementById('estimated-time').textContent = '0 min';
+                document.getElementById('avg-altitude').textContent = '0 m';
+                document.getElementById('max-altitude').textContent = '0 m';
+                return;
+            }
+            
+            // 计算总距离
+            let totalDistance = 0;
+            for (let i = 0; i < waypoints.length - 1; i++) {
+                const p1 = waypoints[i];
+                const p2 = waypoints[i + 1];
+                // 使用Haversine公式计算两点间实际距离
+                totalDistance += calculateDistance(p1.lat, p1.lng, p2.lat, p2.lng);
+            }
+            document.getElementById('total-distance').textContent = totalDistance.toFixed(2) + ' km';
+            
+            // 估计飞行时间 (假设速度8m/s)
+            const flightTimeMinutes = (totalDistance * 1000 / 8) / 60;
+            document.getElementById('estimated-time').textContent = Math.round(flightTimeMinutes) + ' min';
+            
+            // 高度统计
+            const altitudes = waypoints.map(wp => wp.alt);
+            const avgAltitude = altitudes.reduce((sum, alt) => sum + alt, 0) / altitudes.length;
+            const maxAltitude = Math.max(...altitudes);
+            document.getElementById('avg-altitude').textContent = Math.round(avgAltitude) + ' m';
+            document.getElementById('max-altitude').textContent = maxAltitude + ' m';
+        }
+
+        // Haversine公式计算两点间距离(公里)
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371; // 地球半径(公里)
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = 
+                Math.sin(dLat/2) * Math.sin(dLat/2) +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * 
+                Math.sin(dLon/2) * Math.sin(dLon/2); 
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)); 
+            return R * c;
+        }
+
+        // 编辑航点
+        function openEditModal(waypointId) {
+            const waypoint = waypoints.find(wp => wp.id === waypointId);
+            if (!waypoint) return;
+            
+            editingWaypointId = waypointId;
+            
+            document.getElementById('modal-title').textContent = `编辑 ${waypoint.name}`;
+            document.getElementById('waypoint-id').value = waypoint.id;
+            document.getElementById('waypoint-name').value = waypoint.name;
+            document.getElementById('waypoint-lat').value = waypoint.lat.toFixed(6);
+            document.getElementById('waypoint-lng').value = waypoint.lng.toFixed(6);
+            document.getElementById('waypoint-alt').value = waypoint.alt;
+            
+            document.getElementById('waypoint-modal').classList.remove('hidden');
+            document.getElementById('waypoint-modal').classList.add('flex');
+        }
+
+        // 保存航点编辑
+        function saveWaypointChanges() {
+            if (!editingWaypointId) return;
+            
+            const id = document.getElementById('waypoint-id').value;
+            const name = document.getElementById('waypoint-name').value;
+            const lat = parseFloat(document.getElementById('waypoint-lat').value);
+            const lng = parseFloat(document.getElementById('waypoint-lng').value);
+            const alt = parseInt(document.getElementById('waypoint-alt').value);
+            
+            if (isNaN(lat) || isNaN(lng) || isNaN(alt)) {
+                alert('请输入有效的数值');
+                return;
+            }
+            
+            const index = waypoints.findIndex(wp => wp.id === id);
+            if (index !== -1) {
+                waypoints[index] = { ...waypoints[index], name, lat, lng, alt };
+                
+                // 更新标记
+                updateMarkerNumbers();
+                
+                updateWaypointsList();
+                updateRouteLine();
+                updateRouteInfo();
+            }
+            
+            closeEditModal();
+        }
+
+        // 关闭弹窗
+        function closeEditModal() {
+            document.getElementById('waypoint-modal').classList.add('hidden');
+            document.getElementById('waypoint-modal').classList.remove('flex');
+            editingWaypointId = null;
+        }
+
+        // 删除航点
+        function deleteWaypoint(id) {
+            // 从数组移除
+            const index = waypoints.findIndex(wp => wp.id === id);
+            if (index === -1) return;
+            
+            waypoints.splice(index, 1);
+            
+            // 从地图移除标记
+            const markerIndex = waypointMarkers.findIndex(m => m.id === id);
+            if (markerIndex !== -1) {
+                map.removeLayer(waypointMarkers[markerIndex].marker);
+                waypointMarkers.splice(markerIndex, 1);
+            }
+            
+            // 更新UI
+            updateMarkerNumbers(); // 重新编号所有标记
+            updateWaypointsList();
+            updateRouteLine();
+            updateRouteInfo();
+            
+            // 显示空状态
+            if (waypoints.length === 0) {
+                document.getElementById('empty-state').classList.remove('hidden');
+                if (isDeletingWaypoint) {
+                    toggleDeleteWaypointMode(false);
+                }
+            }
+        }
+
+        // 清除所有航点
+        function clearAllWaypoints() {
+            if (waypoints.length === 0) return;
+            if (!confirm('确定清除所有航点?')) return;
+            
+            // 移除所有标记
+            waypointMarkers.forEach(item => map.removeLayer(item.marker));
+            
+            // 移除航线
+            if (routeLine) {
+                map.removeLayer(routeLine);
+                if (routeLine.arrows) map.removeLayer(routeLine.arrows);
+            }
+            
+            // 清空数组
+            waypoints = [];
+            waypointMarkers = [];
+            
+            // 如果在删除模式，退出
+            if (isDeletingWaypoint) {
+                toggleDeleteWaypointMode(false);
+            }
+            
+            // 更新UI
+            updateWaypointsList();
+            updateRouteInfo();
+            document.getElementById('empty-state').classList.remove('hidden');
+        }
+
+        // 自动规划
+        function autoPlanRoute() {
+            clearAllWaypoints();
+            
+            // 获取地图中心
+            const center = map.getCenter();
+            const centerLat = center.lat;
+            const centerLng = center.lng;
+            const radius = 0.005; // 约500米
+            
+            // 生成5个环绕点
+            for (let i = 0; i < 5; i++) {
+                const angle = (i / 5) * Math.PI * 2;
+                const lat = centerLat + Math.sin(angle) * radius;
+                const lng = centerLng + Math.cos(angle) * radius;
+                const alt = 100 + (i % 3) * 30;
+                
+                addWaypoint({ lat, lng, alt });
+            }
+        }
+
+        // 优化的定位功能
+        function locateMe() {
+            // 显示加载提示
+            const loadingIndicator = document.getElementById('location-loading');
+            const addModeIndicator = document.getElementById('add-mode-indicator');
+            const deleteIndicator = document.getElementById('delete-mode-indicator');
+            
+            loadingIndicator.classList.remove('hidden');
+            addModeIndicator.classList.add('hidden');
+            deleteIndicator.classList.add('hidden');
+            
+            // 如果之前有定位标记，先移除
+            if (locationMarker) {
+                map.removeLayer(locationMarker);
+                locationMarker = null;
+            }
+            
+            // 获取高精度位置
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    position => {
+                        // 隐藏加载提示
+                        loadingIndicator.classList.add('hidden');
+                        
+                        const lat = position.coords.latitude;
+                        const lng = position.coords.longitude;
+                        const accuracy = position.coords.accuracy;
+                        
+                        // 平滑过渡到定位位置，设置合适的缩放级别
+                        map.flyTo([lat, lng], 18, {
+                            duration: 1.5, // 动画持续时间
+                            easeLinearity: 0.2 // 动画缓动效果
+                        });
+                        
+                        // 创建定位标记（使用脉动动画）
+                        const locationIcon = L.divIcon({
+                            html: `
+                                <div class="relative">
+                                    <div class="w-6 h-6 bg-blue-500 rounded-full flex items-center justify-center text-white pulse-animation">
+                                        <i class="fa fa-user"></i>
+                                    </div>
+                                    <div class="absolute -inset-2 bg-blue-500/20 rounded-full animate-ping"></div>
+                                </div>
+                            `,
+                            className: '',
+                            iconSize: [30, 30],
+                            iconAnchor: [15, 15]
+                        });
+                        
+                        locationMarker = L.marker([lat, lng], { 
+                            icon: locationIcon,
+                            zIndexOffset: 1000 // 确保定位标记在最上层
+                        }).addTo(map);
+                        
+                        // 绑定详细信息弹窗
+                        locationMarker.bindPopup(`
+                            <div class="text-center">
+                                <div class="font-bold">您的位置</div>
+                                <div class="text-xs text-gray-600 mt-1">
+                                    纬度: ${lat.toFixed(6)}<br>
+                                    经度: ${lng.toFixed(6)}<br>
+                                    精度: ${accuracy}米
+                                </div>
+                            </div>
+                        `).openPopup();
+                        
+                        // 10秒后自动移除定位标记（可选）
+                        setTimeout(() => {
+                            if (locationMarker && map.hasLayer(locationMarker)) {
+                                map.removeLayer(locationMarker);
+                                locationMarker = null;
+                            }
+                        }, 10000);
+                        
+                    },
+                    error => {
+                        // 隐藏加载提示
+                        loadingIndicator.classList.add('hidden');
+                        
+                        // 根据错误类型提供具体提示
+                        let errorMsg = '';
+                        switch(error.code) {
+                            case error.PERMISSION_DENIED:
+                                errorMsg = '您拒绝了位置权限请求，请允许位置访问以使用定位功能';
+                                break;
+                            case error.POSITION_UNAVAILABLE:
+                                errorMsg = '无法获取您的位置信息，请检查网络连接或GPS设置';
+                                break;
+                            case error.TIMEOUT:
+                                errorMsg = '位置请求超时，请重试';
+                                break;
+                            default:
+                                errorMsg = '定位失败: ' + error.message;
+                        }
+                        
+                        alert(errorMsg);
+                        
+                        // 如果获取位置失败，尝试使用IP定位（备选方案）
+                        tryFallbackLocation();
+                    },
+                    {
+                        enableHighAccuracy: true, // 高精度模式
+                        timeout: 10000, // 超时时间10秒
+                        maximumAge: 0 // 不使用缓存位置
+                    }
+                );
+            } else {
+                loadingIndicator.classList.add('hidden');
+                alert('您的浏览器不支持地理定位功能');
+                tryFallbackLocation();
+            }
+        }
+        
+        // 备选定位方案（使用IP定位服务）
+        function tryFallbackLocation() {
+            // 使用ipapi.co的免费IP定位服务
+            fetch('https://ipapi.co/json/')
+                .then(response => response.json())
+                .then(data => {
+                    if (data.latitude && data.longitude) {
+                        map.flyTo([data.latitude, data.longitude], 12, {
+                            duration: 1.5
+                        });
+                        
+                        // 创建定位标记
+                        const locationIcon = L.divIcon({
+                            html: `
+                                <div class="relative">
+                                    <div class="w-6 h-6 bg-orange-500 rounded-full flex items-center justify-center text-white pulse-animation">
+                                        <i class="fa fa-globe"></i>
+                                    </div>
+                                    <div class="absolute -inset-2 bg-orange-500/20 rounded-full animate-ping"></div>
+                                </div>
+                            `,
+                            className: '',
+                            iconSize: [30, 30],
+                            iconAnchor: [15, 15]
+                        });
+                        
+                        locationMarker = L.marker([data.latitude, data.longitude], { 
+                            icon: locationIcon,
+                            zIndexOffset: 1000
+                        }).addTo(map);
+                        
+                        locationMarker.bindPopup(`
+                            <div class="text-center">
+                                <div class="font-bold">IP定位位置</div>
+                                <div class="text-xs text-gray-600 mt-1">
+                                    ${data.city || ''} ${data.region || ''} ${data.country_name || ''}
+                                </div>
+                            </div>
+                        `).openPopup();
+                    }
+                })
+                .catch(err => {
+                    console.log('IP定位失败:', err);
+                });
+        }
+
+        // 保存航线
+        function saveRoute() {
+            if (waypoints.length === 0) {
+                alert('没有可保存的航点');
+                return;
+            }
+            
+            const routeData = {
+                waypoints: waypoints,
+                mapCenter: map.getCenter(),
+                mapZoom: map.getZoom(),
+                createdAt: new Date().toISOString()
+            };
+            
+            localStorage.setItem('savedRoute', JSON.stringify(routeData));
+            
+            // 保存提示
+            const saveBtn = document.getElementById('save-route');
+            const originalText = saveBtn.innerHTML;
+            saveBtn.innerHTML = '<i class="fa fa-check mr-1"></i>已保存';
+            saveBtn.classList.remove('bg-primary/10');
+            saveBtn.classList.add('bg-green-100', 'text-green-700');
+            
+            setTimeout(() => {
+                saveBtn.innerHTML = originalText;
+                saveBtn.classList.remove('bg-green-100', 'text-green-700');
+                saveBtn.classList.add('bg-primary/10');
+            }, 2000);
+        }
+
+        // 导出航线
+        function exportRoute() {
+            if (waypoints.length === 0) {
+                alert('没有可导出的航点');
+                return;
+            }
+            
+            // 生成CSV
+            const headers = ['序号', '名称', '纬度', '经度', '高度(米)'];
+            const rows = waypoints.map((wp, index) => [
+                index + 1,
+                `"${wp.name}"`,
+                wp.lat.toFixed(6),
+                wp.lng.toFixed(6),
+                wp.alt
+            ]);
+            
+            const csvContent = [
+                headers.join(','),
+                ...rows.map(row => row.join(','))
+            ].join('\n');
+            
+            // 下载
+            const blob = new Blob([csvContent], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `航点规划_${new Date().toLocaleDateString()}.csv`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        // 切换侧边栏显示/隐藏
+        function toggleSidebar() {
+            const sidebar = document.getElementById('sidebar');
+            const expandBtn = document.getElementById('expand-sidebar');
+            const toggleBtn = document.getElementById('toggle-sidebar');
+            
+            sidebarCollapsed = !sidebarCollapsed;
+            
+            if (sidebarCollapsed) {
+                sidebar.classList.add('-translate-x-full');
+                sidebar.classList.remove('translate-x-0');
+                expandBtn.classList.remove('hidden');
+                toggleBtn.innerHTML = '<i class="fa fa-chevron-right"></i>';
+            } else {
+                sidebar.classList.remove('-translate-x-full');
+                sidebar.classList.add('translate-x-0');
+                expandBtn.classList.add('hidden');
+                toggleBtn.innerHTML = '<i class="fa fa-chevron-left"></i>';
+            }
+        }
+
+        // 初始化
+        document.addEventListener('DOMContentLoaded', function() {
+            initMap();
+            
+            // 地图控制
+            document.getElementById('zoom-in').addEventListener('click', () => map.zoomIn());
+            document.getElementById('zoom-out').addEventListener('click', () => map.zoomOut());
+            document.getElementById('reset-view').addEventListener('click', () => {
+                map.setView([39.90882, 116.39748], 14);
+            });
+            document.getElementById('locate-me').addEventListener('click', locateMe);
+            
+            // 添加航点模式
+            const addBtn = document.getElementById('add-waypoint');
+            const addIndicator = document.getElementById('add-mode-indicator');
+            
+            addBtn.addEventListener('click', function() {
+                if (isDeletingWaypoint) {
+                    toggleDeleteWaypointMode(false);
+                }
+                
+                isAddingWaypoint = !isAddingWaypoint;
+                
+                if (isAddingWaypoint) {
+                    this.classList.add('bg-primary/10');
+                    addIndicator.classList.remove('hidden');
+                    document.getElementById('map').style.cursor = 'crosshair';
+                } else {
+                    this.classList.remove('bg-primary/10');
+                    addIndicator.classList.add('hidden');
+                    document.getElementById('map').style.cursor = '';
+                }
+            });
+            
+            // 删除航点模式
+            document.getElementById('delete-waypoint-mode').addEventListener('click', function() {
+                if (waypoints.length === 0) {
+                    alert('暂无航点可删除');
+                    return;
+                }
+                
+                if (isAddingWaypoint) {
+                    isAddingWaypoint = false;
+                    addBtn.classList.remove('bg-primary/10');
+                    addIndicator.classList.add('hidden');
+                    document.getElementById('map').style.cursor = '';
+                }
+                
+                toggleDeleteWaypointMode();
+            });
+            
+            // 其他按钮事件
+            document.getElementById('clear-all').addEventListener('click', clearAllWaypoints);
+            document.getElementById('auto-plan').addEventListener('click', autoPlanRoute);
+            document.getElementById('save-route').addEventListener('click', saveRoute);
+            document.getElementById('export-route').addEventListener('click', exportRoute);
+            
+            // 侧边栏控制
+            document.getElementById('toggle-sidebar').addEventListener('click', toggleSidebar);
+            document.getElementById('expand-sidebar').addEventListener('click', toggleSidebar);
+            
+            // 模态框控制
+            document.getElementById('close-modal').addEventListener('click', closeEditModal);
+            document.getElementById('cancel-edit').addEventListener('click', closeEditModal);
+            document.getElementById('save-waypoint').addEventListener('click', saveWaypointChanges);
+            
+            // 删除确认模态框控制
+            document.getElementById('close-delete-modal').addEventListener('click', closeDeleteModal);
+            document.getElementById('cancel-delete').addEventListener('click', closeDeleteModal);
+            document.getElementById('confirm-delete').addEventListener('click', confirmDeleteWaypoint);
+        });
+    </script>
+</body>
+</html>
